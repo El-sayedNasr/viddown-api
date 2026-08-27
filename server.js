@@ -7,6 +7,12 @@ const { URL }      = require('url');
 const fs           = require('fs');
 const path         = require('path');
 const os           = require('os');
+const {
+  findFilesByPrefix,
+  removeFilesByPrefix,
+  safeUnlink,
+  setDownloadHeaders,
+} = require('./utils');
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -142,16 +148,10 @@ function runYtDlp(bin, args, tmpBase, ext) {
         if (fs.existsSync(f)) return resolve(f);
       }
       // صوت: ابحث بالـ prefix
-      const dir = path.dirname(tmpBase), prefix = path.basename(tmpBase);
-      try {
-        const files = fs.readdirSync(dir)
-          .filter(f => f.startsWith(prefix))
-          .map(f => path.join(dir, f))
-          .filter(f => fs.existsSync(f));
-        const exact = files.find(f => f.endsWith('.' + ext));
-        if (exact) return resolve(exact);
-        if (files.length) return resolve(files[0]);
-      } catch(_) {}
+      const files = findFilesByPrefix(tmpBase);
+      const exact = files.find(f => f.endsWith('.' + ext));
+      if (exact) return resolve(exact);
+      if (files.length) return resolve(files[0]);
       reject(new Error('output_file_not_found'));
     });
   });
@@ -161,34 +161,19 @@ function runYtDlp(bin, args, tmpBase, ext) {
 //  streamFile
 // ════════════════════════════════════════════════
 function streamFile(filePath, fname, format, res) {
-  const mimes = {
-    mp3:'audio/mpeg', m4a:'audio/mp4', ogg:'audio/ogg',
-    flac:'audio/flac', wav:'audio/wav', aiff:'audio/aiff',
-    opus:'audio/opus', mp4:'video/mp4'
-  };
-  const mime = mimes[format] || 'application/octet-stream';
   const stat = fs.statSync(filePath);
-  res.setHeader('Content-Type', mime);
-  res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
-  res.setHeader('Content-Length', stat.size);
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  setDownloadHeaders(res, fname, format, stat.size);
   const s = fs.createReadStream(filePath);
   s.pipe(res);
-  s.on('close', () => { try { fs.unlinkSync(filePath); } catch(_) {} });
-  s.on('error', () => { try { fs.unlinkSync(filePath); } catch(_) {} });
+  s.on('close', () => safeUnlink(filePath));
+  s.on('error', () => safeUnlink(filePath));
 }
 
 function cleanTmp(tmpBase) {
-  try {
-    const dir=path.dirname(tmpBase), pre=path.basename(tmpBase);
-    fs.readdirSync(dir).filter(f=>f.startsWith(pre))
-      .forEach(f=>{ try{fs.unlinkSync(path.join(dir,f));}catch(_){} });
-  } catch(_) {}
+  removeFilesByPrefix(tmpBase);
 }
 
 function proxyStream(url, filename, format, res) {
-  const mimes = { mp3:'audio/mpeg', m4a:'audio/mp4', ogg:'audio/ogg', flac:'audio/flac', wav:'audio/wav', mp4:'video/mp4' };
-  const mime = mimes[format] || 'video/mp4';
   let parsed; try { parsed=new URL(url); } catch(_) { return res.status(400).end(); }
   const lib = parsed.protocol==='https:' ? https : http;
   lib.get({
@@ -198,10 +183,7 @@ function proxyStream(url, filename, format, res) {
     if (up.statusCode>=300&&up.statusCode<400&&up.headers.location)
       return proxyStream(up.headers.location,filename,format,res);
     if (!res.headersSent) {
-      res.setHeader('Content-Type',mime);
-      res.setHeader('Content-Disposition',`attachment; filename="${filename}"`);
-      res.setHeader('Access-Control-Allow-Origin','*');
-      if (up.headers['content-length']) res.setHeader('Content-Length',up.headers['content-length']);
+      setDownloadHeaders(res, filename, format, up.headers['content-length'], 'video/mp4');
     }
     up.pipe(res);
   }).on('error',()=>{ if(!res.headersSent) res.status(500).end(); });
